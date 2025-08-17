@@ -1,20 +1,87 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   View,
   ScrollView,
   FlatList,
   StyleSheet,
+  RefreshControl,
+  Text,
+  ActivityIndicator,
 } from 'react-native';
-import { Colors, Responsive } from '../../theme';
+import { Colors, Responsive, Typography } from '../../theme';
 import { SCREEN_NAMES } from '../../constants';
-import { alerts, topics, tools } from '../../data/insightsMock';
+import { topics, tools } from '../../data/insightsMock';
+import { SecurityAlertsService } from '../../utils/securityAlerts';
+import { LocationUtils } from '../../utils/locationUtils';
 import SectionHeader from '../../components/insights/SectionHeader';
 import AlertCard from '../../components/insights/AlertCard';
 import TopicChip from '../../components/insights/TopicChip';
 import ToolCard from '../../components/insights/ToolCard';
 
-const ToolsTab = ({ query, navigation }) => {
+const ToolsTab = ({ query, navigation, scrollRef, scrollPosition, onScrollPositionChange }) => {
   const [selectedTopics, setSelectedTopics] = useState([]);
+  const [alerts, setAlerts] = useState([]);
+  const [alertsLoading, setAlertsLoading] = useState(true);
+  const [alertsError, setAlertsError] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [userCountry, setUserCountry] = useState('US');
+
+  useEffect(() => {
+    loadSecurityAlerts();
+  }, []);
+
+  // Restore scroll position when component mounts
+  useEffect(() => {
+    if (scrollRef && scrollPosition > 0) {
+      // Use a longer delay and better null checking to ensure the ScrollView is fully rendered
+      const timeoutId = setTimeout(() => {
+        if (scrollRef.current) {
+          try {
+            scrollRef.current.scrollTo({ y: scrollPosition, animated: false });
+          } catch (error) {
+            console.log('Error restoring scroll position:', error);
+          }
+        }
+      }, 100);
+      
+      return () => clearTimeout(timeoutId);
+    }
+  }, [scrollPosition]); // Remove scrollRef from dependencies to prevent re-running
+
+  const loadSecurityAlerts = async () => {
+    try {
+      setAlertsLoading(true);
+      setAlertsError(null);
+
+      const detectedCountry = await LocationUtils.getUserCountry();
+      setUserCountry(detectedCountry);
+
+      const securityAlerts = await SecurityAlertsService.getSecurityAlerts(detectedCountry);
+      setAlerts(securityAlerts);
+    } catch (error) {
+      console.log('Error loading security alerts:', error);
+      setAlertsError(error.message);
+      setAlerts([]);
+    } finally {
+      setAlertsLoading(false);
+    }
+  };
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    try {
+      setAlertsError(null);
+      const detectedCountry = await LocationUtils.getUserCountry();
+      setUserCountry(detectedCountry);
+      const freshAlerts = await SecurityAlertsService.refreshAlerts(detectedCountry);
+      setAlerts(freshAlerts);
+    } catch (error) {
+      console.log('Error refreshing alerts:', error);
+      setAlertsError(error.message);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   // Filter tools based on query and selected topics
   const filteredTools = useMemo(() => {
@@ -39,36 +106,15 @@ const ToolsTab = ({ query, navigation }) => {
   };
 
   const handleAlertPress = (alert) => {
-    // Navigate to alert detail or related check
-    if (alert.relatedCheckId) {
-      const checkRoutes = {
-        '1-1-1': 'Check1_1_StrongPasswordsScreen',
-        '1-1-4': 'Check1_4_MFASetupScreen',
-        '1-1-5': 'Check1_5_BreachCheckScreen',
-      };
-      const routeName = checkRoutes[alert.relatedCheckId];
-      if (routeName) {
-        navigation.navigate(routeName);
-      }
-    }
+    // Navigate to alert detail screen
+    navigation.navigate(SCREEN_NAMES.ALERT_DETAIL, { 
+      alertId: alert.id 
+    });
   };
 
   const handleToolPress = (tool) => {
-    // Navigate to tool detail or related check
-    if (tool.relatedCheckId) {
-      const checkRoutes = {
-        '1-1-1': 'Check1_1_StrongPasswordsScreen',
-        '1-1-4': 'Check1_4_MFASetupScreen',
-        '1-1-5': 'Check1_5_BreachCheckScreen',
-      };
-      const routeName = checkRoutes[tool.relatedCheckId];
-      if (routeName) {
-        navigation.navigate(routeName);
-      }
-    } else {
-      // Navigate to placeholder tool detail
-      navigation.navigate(SCREEN_NAMES.TOOL_DETAIL, { id: tool.id });
-    }
+    // Navigate to tool detail screen
+    navigation.navigate(SCREEN_NAMES.TOOL_DETAIL, { id: tool.id });
   };
 
   const renderAlertCard = ({ item }) => (
@@ -76,6 +122,7 @@ const ToolsTab = ({ query, navigation }) => {
       title={item.title}
       summary={item.summary}
       tag={item.tag}
+      source={item.source}
       onPress={() => handleAlertPress(item)}
     />
   );
@@ -90,18 +137,34 @@ const ToolsTab = ({ query, navigation }) => {
     />
   );
 
-  return (
-    <ScrollView 
-      style={styles.container}
-      showsVerticalScrollIndicator={false}
-      contentContainerStyle={styles.contentContainer}
-    >
-      {/* Security Alerts Section */}
-      <SectionHeader 
-        title="Security Alerts" 
-        actionText="See all"
-        onActionPress={() => {}}
-      />
+  const renderAlertsSection = () => {
+    if (alertsLoading) {
+      return (
+        <View style={styles.alertsLoadingContainer}>
+          <ActivityIndicator size="large" color={Colors.accent} />
+          <Text style={styles.loadingText}>Loading security alerts...</Text>
+        </View>
+      );
+    }
+
+    if (alertsError) {
+      return (
+        <View style={styles.alertsErrorContainer}>
+          <Text style={styles.errorText}>Unable to load alerts</Text>
+          <Text style={styles.errorSubtext}>Pull down to refresh</Text>
+        </View>
+      );
+    }
+
+    if (alerts.length === 0) {
+      return (
+        <View style={styles.alertsEmptyContainer}>
+          <Text style={styles.emptyText}>No security alerts available</Text>
+        </View>
+      );
+    }
+
+    return (
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -113,10 +176,46 @@ const ToolsTab = ({ query, navigation }) => {
             title={alert.title}
             summary={alert.summary}
             tag={alert.tag}
+            source={alert.source}
             onPress={() => handleAlertPress(alert)}
           />
         ))}
       </ScrollView>
+    );
+  };
+
+  const handleScroll = (event) => {
+    const { contentOffset } = event.nativeEvent;
+    if (onScrollPositionChange && contentOffset.y >= 0) {
+      onScrollPositionChange(contentOffset.y);
+    }
+  };
+
+  return (
+    <ScrollView 
+      ref={scrollRef}
+      style={styles.container}
+      showsVerticalScrollIndicator={false}
+      contentContainerStyle={styles.contentContainer}
+      onScroll={handleScroll}
+      scrollEventThrottle={100}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={onRefresh}
+          colors={[Colors.accent]}
+          tintColor={Colors.accent}
+        />
+      }
+    >
+      {/* Security Alerts Section */}
+      <SectionHeader 
+        title="Security Alerts" 
+        subtitle={userCountry ? LocationUtils.getCountryInfo(userCountry)?.flag : null}
+        actionText={alertsLoading ? "Loading..." : "Refresh"}
+        onActionPress={alertsLoading ? undefined : onRefresh}
+      />
+      {renderAlertsSection()}
 
       {/* Browse by Topic Section */}
       <SectionHeader 
@@ -168,6 +267,43 @@ const styles = StyleSheet.create({
   alertsContainer: {
     paddingLeft: Responsive.padding.screen,
     paddingRight: Responsive.spacing.lg,
+  },
+  alertsLoadingContainer: {
+    padding: Responsive.padding.screen,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 120,
+  },
+  alertsErrorContainer: {
+    padding: Responsive.padding.screen,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 120,
+  },
+  alertsEmptyContainer: {
+    padding: Responsive.padding.screen,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 120,
+  },
+  loadingText: {
+    fontSize: Typography.sizes.md,
+    color: Colors.textSecondary,
+    marginTop: Responsive.spacing.sm,
+  },
+  errorText: {
+    fontSize: Typography.sizes.md,
+    color: Colors.error,
+    fontWeight: Typography.weights.medium,
+  },
+  errorSubtext: {
+    fontSize: Typography.sizes.sm,
+    color: Colors.textSecondary,
+    marginTop: Responsive.spacing.xs,
+  },
+  emptyText: {
+    fontSize: Typography.sizes.md,
+    color: Colors.textSecondary,
   },
   topicsContainer: {
     paddingLeft: Responsive.padding.screen,
