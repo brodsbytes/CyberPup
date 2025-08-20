@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   View,
   Text,
@@ -8,183 +9,319 @@ import {
   TouchableOpacity,
   ScrollView,
   Alert,
-  Animated,
   Modal,
   Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect } from '@react-navigation/native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Colors, Typography, Responsive, CommonStyles } from '../../../theme';
+import { DeviceCapabilities } from '../../../utils/deviceCapabilities';
+import CollapsibleDeviceSection from '../../../components/CollapsibleDeviceSection';
+import { SettingsGuide } from '../../../utils/settingsGuide';
+import * as Haptics from 'expo-haptics';
 
+/**
+ * Check1_4_MFASetupScreen - Pattern B Implementation
+ * 
+ * Multi-Factor Authentication setup with both authenticator apps
+ * and platform biometrics. Applies proven Pattern B architecture:
+ * - User-controlled advancement
+ * - Device-specific content delivery
+ * - Both discrete authenticator apps AND platform biometrics
+ * - Proper progress persistence
+ */
 const Check1_4_MFASetupScreen = ({ navigation, route }) => {
-
-  
-  const [checklistItems, setChecklistItems] = useState([
-    {
-      id: 1,
-      text: 'MFA enabled on email',
-      completed: false,
-      helpText: 'Enable Two-Factor Authentication on your email provider (Gmail, Outlook, etc.)',
-    },
-    {
-      id: 2,
-      text: 'MFA enabled on bank accounts',
-      completed: false,
-      helpText: 'Enable Two-Factor Authentication on your banking apps and websites',
-    },
-    {
-      id: 3,
-      text: 'Backup codes stored securely',
-      completed: false,
-      helpText: 'Save backup codes in your password manager or another secure location',
-    },
-  ]);
-  const [showLearnMore, setShowLearnMore] = useState(false);
+  // Core state
+  const [userDevices, setUserDevices] = useState([]);
+  const [deviceActions, setDeviceActions] = useState({});
   const [isCompleted, setIsCompleted] = useState(false);
-  const [scaleAnim] = useState(new Animated.Value(1));
   const [showExitModal, setShowExitModal] = useState(false);
+  const [showLearnMore, setShowLearnMore] = useState(false);
+
+  // Track completion per device
+  const [deviceCompletionStatus, setDeviceCompletionStatus] = useState({});
 
   useEffect(() => {
+    initializeDeviceContent();
     loadProgress();
   }, []);
 
-  // Add focus listener to refresh progress when returning to this screen
   useFocusEffect(
     React.useCallback(() => {
       loadProgress();
     }, [])
   );
 
-  const loadProgress = async () => {
+  const initializeDeviceContent = async () => {
     try {
-      const progressData = await AsyncStorage.getItem('check_1-1-4_progress');
-      if (progressData) {
-        const data = JSON.parse(progressData);
-        setChecklistItems(data.checklistItems || checklistItems);
-        setIsCompleted(data.isCompleted || false);
+      // Get user's registered devices
+      const devices = await DeviceCapabilities.getUserDevices();
+      const currentDevice = DeviceCapabilities.getCurrentDevice();
+      
+      // Add current device if not already in the list
+      let allDevices = [...devices];
+      const hasCurrentDevice = devices.some(d => 
+        d.platform === currentDevice.platform && d.type === currentDevice.type
+      );
+      
+      if (!hasCurrentDevice) {
+        allDevices.unshift({
+          id: 'current-device',
+          name: currentDevice.type,
+          type: currentDevice.platform === 'ios' || currentDevice.platform === 'android' ? 'mobile' : 'computer',
+          platform: currentDevice.platform,
+          tier2: currentDevice.platform,
+          autoDetected: true,
+          supportsDeepLinks: currentDevice.supportsDeepLinks,
+          icon: getDeviceIcon(currentDevice)
+        });
       }
+
+      setUserDevices(allDevices);
+
+      // Create device-specific actions for MFA setup
+      const actions = {};
+      for (const device of allDevices) {
+        actions[device.id] = await createMFAActions(device);
+      }
+      setDeviceActions(actions);
+
     } catch (error) {
-      console.log('Error loading progress:', error);
+      console.error('Error initializing device content:', error);
+      // Fallback to current device only
+      const currentDevice = DeviceCapabilities.getCurrentDevice();
+      const fallbackDevice = {
+        id: 'current-device',
+        name: currentDevice.type,
+        platform: currentDevice.platform,
+        autoDetected: true,
+        supportsDeepLinks: currentDevice.supportsDeepLinks
+      };
+      setUserDevices([fallbackDevice]);
+      setDeviceActions({
+        'current-device': await createMFAActions(fallbackDevice)
+      });
     }
   };
 
-  const saveProgress = async (customChecklistItems = null, customIsCompleted = null) => {
+  const createMFAActions = async (device) => {
+    const platform = device.platform || device.tier2;
+    const settingsGuide = SettingsGuide.createGuidance('security', device);
+    const authenticatorApps = SettingsGuide.getRecommendedApps('authenticator', platform);
+
+    const actions = [
+      {
+        id: `${device.id}-authenticator`,
+        title: 'Install Authenticator App',
+        description: 'Download a secure authenticator app for 2FA codes',
+        completed: false,
+        steps: [
+          'Open your device\'s app store',
+          'Search for an authenticator app',
+          'Install your chosen authenticator app',
+          'Open the app and complete setup'
+        ],
+        deepLink: authenticatorApps.length > 0 ? authenticatorApps[0].url : null,
+        verification: 'app_installed',
+        priority: 'high',
+        apps: authenticatorApps
+      },
+      {
+        id: `${device.id}-biometric`,
+        title: `Set Up ${platform === 'ios' ? 'Face ID/Touch ID' : platform === 'android' ? 'Biometric Unlock' : 'Windows Hello/Biometric'}`,
+        description: 'Enable biometric authentication for quick and secure access',
+        completed: false,
+        steps: platform === 'ios' ? [
+          'Open Settings',
+          'Tap "Face ID & Passcode" (or "Touch ID & Passcode")',
+          'Enter your passcode',
+          'Set up Face ID or Touch ID if not already done',
+          'Enable Face ID/Touch ID for apps that support it'
+        ] : platform === 'android' ? [
+          'Open Settings',
+          'Tap "Security" or "Biometrics"',
+          'Tap "Fingerprint" or "Face unlock"',
+          'Follow setup instructions',
+          'Enable biometric unlock for apps'
+        ] : platform === 'windows' ? [
+          'Press Windows key + I to open Settings',
+          'Click "Accounts"',
+          'Click "Sign-in options"',
+          'Set up Windows Hello (Face, Fingerprint, or PIN)',
+          'Test the biometric authentication'
+        ] : [
+          'Open System Preferences/Settings',
+          'Navigate to Security settings',
+          'Look for biometric authentication options',
+          'Set up available biometric methods',
+          'Test the authentication'
+        ],
+        deepLink: platform === 'ios' ? 'App-Prefs:PASSCODE' : 
+                 platform === 'android' ? 'android.settings.FINGERPRINT_ENROLL' : null,
+        verification: 'manual',
+        priority: 'high'
+      },
+      {
+        id: `${device.id}-enable-mfa`,
+        title: 'Enable MFA on Important Accounts',
+        description: 'Turn on 2FA for your banking, email, and social media accounts',
+        completed: false,
+        steps: [
+          'Open your banking app or website',
+          'Go to Security or Account settings',
+          'Look for "Two-Factor Authentication" or "2FA"',
+          'Choose authenticator app or biometric method',
+          'Repeat for email, social media, and other important accounts'
+        ],
+        verification: 'manual',
+        priority: 'high'
+      }
+    ];
+
+    return actions;
+  };
+
+  const getDeviceIcon = (device) => {
+    const iconMap = {
+      'iPhone': 'phone-portrait',
+      'iPad': 'tablet-portrait',
+      'Android Phone': 'phone-portrait',
+      'Android Tablet': 'tablet-portrait',
+      'MacBook': 'laptop',
+      'iMac': 'desktop',
+      'Windows': 'laptop',
+      'Computer': 'desktop',
+    };
+    return iconMap[device.type] || 'phone-portrait';
+  };
+
+  const loadProgress = async () => {
     try {
-      const itemsToSave = customChecklistItems || checklistItems;
-      const completionStatus = customIsCompleted !== null ? customIsCompleted : isCompleted;
+      const progressData = await AsyncStorage.getItem('check_1-1-4_progress');
+      const completedData = await AsyncStorage.getItem('check_1-1-4_completed');
       
+      if (progressData) {
+        const data = JSON.parse(progressData);
+        setIsCompleted(data.isCompleted || false);
+        setDeviceCompletionStatus(data.deviceCompletionStatus || {});
+        
+        // Restore action completion states
+        if (data.deviceActions) {
+          setDeviceActions(prev => {
+            const updated = { ...prev };
+            Object.keys(data.deviceActions).forEach(deviceId => {
+              if (updated[deviceId]) {
+                updated[deviceId] = updated[deviceId].map(action => {
+                  const savedAction = data.deviceActions[deviceId].find(a => a.id === action.id);
+                  return savedAction ? { ...action, completed: savedAction.completed } : action;
+                });
+              }
+            });
+            return updated;
+          });
+        }
+      }
+      
+      if (completedData === 'completed') {
+        setIsCompleted(true);
+      }
+    } catch (error) {
+      console.error('Error loading progress:', error);
+    }
+  };
+
+  const saveProgress = async () => {
+    try {
       const progressData = {
-        checklistItems: itemsToSave,
-        isCompleted: completionStatus,
+        isCompleted,
+        deviceCompletionStatus,
+        deviceActions,
         completedAt: new Date().toISOString(),
       };
+      
       await AsyncStorage.setItem('check_1-1-4_progress', JSON.stringify(progressData));
       
-      if (completionStatus) {
+      if (isCompleted) {
         await AsyncStorage.setItem('check_1-1-4_completed', 'completed');
       } else {
         await AsyncStorage.removeItem('check_1-1-4_completed');
       }
     } catch (error) {
-      console.log('Error saving progress:', error);
+      console.error('Error saving progress:', error);
     }
   };
 
-  const toggleChecklistItem = async (id) => {
-    const updatedItems = checklistItems.map(item =>
-      item.id === id ? { ...item, completed: !item.completed } : item
-    );
-    setChecklistItems(updatedItems);
+  const handleActionComplete = async (deviceId, actionId, completed) => {
+    // Update action completion status
+    const updatedDeviceActions = { ...deviceActions };
+    if (updatedDeviceActions[deviceId]) {
+      updatedDeviceActions[deviceId] = updatedDeviceActions[deviceId].map(action =>
+        action.id === actionId ? { ...action, completed } : action
+      );
+    }
+    setDeviceActions(updatedDeviceActions);
 
-    // Animate the checkbox
-    Animated.sequence([
-      Animated.timing(scaleAnim, {
-        toValue: 1.2,
-        duration: 100,
-        useNativeDriver: false,
-      }),
-      Animated.timing(scaleAnim, {
-        toValue: 1,
-        duration: 100,
-        useNativeDriver: false,
-      }),
-    ]).start();
+    // Check if all actions for this device are completed
+    const deviceCompleted = updatedDeviceActions[deviceId]?.every(action => action.completed) || false;
+    
+    // Update device completion status
+    const updatedDeviceCompletionStatus = {
+      ...deviceCompletionStatus,
+      [deviceId]: deviceCompleted
+    };
+    setDeviceCompletionStatus(updatedDeviceCompletionStatus);
 
-    // Check if all items are completed
-    const allCompleted = updatedItems.every(item => item.completed);
-    if (allCompleted && !isCompleted) {
-      const newIsCompleted = true;
-      setIsCompleted(newIsCompleted);
+    // Check if all devices are completed
+    const allDevicesCompleted = userDevices.every(device => {
+      return updatedDeviceCompletionStatus[device.id] === true;
+    });
+
+    if (allDevicesCompleted && !isCompleted) {
+      setIsCompleted(true);
+      if (Haptics?.impactAsync) {
+        await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+      }
       
-      // Save progress with the updated completion status immediately
-      await saveProgress(updatedItems, newIsCompleted);
+      // Save progress immediately with the new completion status
+      setTimeout(async () => {
+        try {
+          const progressData = {
+            isCompleted: true,
+            deviceCompletionStatus: updatedDeviceCompletionStatus,
+            deviceActions: updatedDeviceActions,
+            completedAt: new Date().toISOString(),
+          };
+          
+          await AsyncStorage.setItem('check_1-1-4_progress', JSON.stringify(progressData));
+          await AsyncStorage.setItem('check_1-1-4_completed', 'completed');
+        } catch (error) {
+          console.error('Error saving completion progress:', error);
+        }
+      }, 50);
+      
       celebrateCompletion();
     } else {
       // Save progress for partial completion
-      await saveProgress(updatedItems, isCompleted);
+      setTimeout(saveProgress, 100);
     }
   };
 
   const celebrateCompletion = () => {
-    // Progress is already saved in toggleChecklistItem, so we don't need to save again
-    
     Alert.alert(
-      '🎉 Check Complete!',
-      'Excellent! You\'ve secured your accounts with multi-factor authentication. This adds a powerful extra layer of protection.',
+      '🎉 Multi-Factor Authentication Setup Complete!',
+      'Outstanding! You\'ve enabled MFA across your devices. This dramatically increases your account security by requiring multiple forms of verification.',
       [
         {
           text: 'Continue to Next Check',
-          onPress: () => {
-            // Navigate to the next check (Check 1.5)
-            navigation.navigate('Check1_5_BreachCheckScreen');
-          },
+          onPress: () => navigation.navigate('Check1_3_1_CloudBackupScreen'),
         },
         {
           text: 'Go Back',
           style: 'cancel',
-          onPress: () => {
-            // Progress is already saved, just navigate back
-            navigation.navigate('Welcome');
-          },
+          onPress: () => navigation.navigate('Welcome'),
         },
       ]
     );
-  };
-
-  const showHelp = (item) => {
-    console.log('Help button pressed for item:', item.id);
-    
-    // For web platform, we might need to handle alerts differently
-    if (Platform.OS === 'web') {
-      // Use window.alert for web or create a custom modal
-      window.alert(
-        'MFA Setup Guide\n\n' +
-        item.helpText + '\n\n' + 
-        'Step-by-step instructions:\n' +
-        '1. Open your account settings\n' +
-        '2. Look for "Two-Factor Authentication" or "2FA"\n' +
-        '3. Enable it and choose your preferred method\n' +
-        '4. Follow the setup instructions\n' +
-        '5. Save backup codes securely\n\n' +
-        'Once you\'ve completed this step, tap the checkbox to mark it complete.'
-      );
-    } else {
-      Alert.alert(
-        'MFA Setup Guide',
-        item.helpText + '\n\n' + 
-        'Step-by-step instructions:\n' +
-        '1. Open your account settings\n' +
-        '2. Look for "Two-Factor Authentication" or "2FA"\n' +
-        '3. Enable it and choose your preferred method\n' +
-        '4. Follow the setup instructions\n' +
-        '5. Save backup codes securely\n\n' +
-        'Once you\'ve completed this step, tap the checkbox to mark it complete.',
-        [
-          { text: 'Got it', style: 'default' },
-        ]
-      );
-    }
   };
 
   const handleExit = () => {
@@ -200,47 +337,11 @@ const Check1_4_MFASetupScreen = ({ navigation, route }) => {
     navigation.navigate('Welcome');
   };
 
-  const renderChecklistItem = (item) => (
-    <Animated.View
-      key={item.id}
-      style={[
-        styles.checklistItem,
-        item.completed && styles.checklistItemCompleted,
-        { transform: [{ scale: scaleAnim }] }
-      ]}
-    >
-      <View style={styles.checklistRow}>
-        <TouchableOpacity
-          style={styles.checkboxContainer}
-          onPress={() => toggleChecklistItem(item.id)}
-          activeOpacity={0.7}
-        >
-          <View style={[styles.checkbox, item.completed && styles.checkboxCompleted]}>
-            {item.completed && (
-              <Ionicons name="checkmark" size={Responsive.iconSizes.small} color={Colors.textPrimary} />
-            )}
-          </View>
-        </TouchableOpacity>
-        <Text style={[styles.checklistText, item.completed && styles.checklistTextCompleted]}>
-          {item.text}
-        </Text>
-      </View>
-      
-      {!item.completed && (
-        <TouchableOpacity
-          style={styles.helpButton}
-          onPress={() => {
-            console.log('Help button pressed for item:', item.id);
-            showHelp(item);
-          }}
-          activeOpacity={0.6}
-        >
-                      <Ionicons name="help-circle-outline" size={Responsive.iconSizes.small} color={Colors.accent} />
-          <Text style={styles.helpButtonText}>Learn how to check</Text>
-        </TouchableOpacity>
-      )}
-    </Animated.View>
-  );
+  const getOverallProgress = () => {
+    const totalActions = Object.values(deviceActions).flat().length;
+    const completedActions = Object.values(deviceActions).flat().filter(action => action.completed).length;
+    return totalActions > 0 ? (completedActions / totalActions) * 100 : 0;
+  };
 
   return (
     <SafeAreaView style={styles.container}>
@@ -268,7 +369,6 @@ const Check1_4_MFASetupScreen = ({ navigation, route }) => {
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            {/* Close Button */}
             <TouchableOpacity
               style={styles.modalCloseButton}
               onPress={() => setShowExitModal(false)}
@@ -276,20 +376,15 @@ const Check1_4_MFASetupScreen = ({ navigation, route }) => {
               <Ionicons name="close" size={Responsive.iconSizes.large} color={Colors.textPrimary} />
             </TouchableOpacity>
 
-            {/* Sad Character */}
             <View style={styles.modalCharacter}>
-              <Text style={styles.characterText}>😢</Text>
+              <Text style={styles.characterText}>🔐</Text>
             </View>
 
-            {/* Title */}
             <Text style={styles.modalTitle}>Wait, don't go!</Text>
-
-            {/* Message */}
             <Text style={styles.modalMessage}>
-              You're doing well! If you quit now, you'll lose your progress for this lesson.
+              You're about to supercharge your account security with multi-factor authentication. Don't miss this critical protection!
             </Text>
 
-            {/* Action Buttons */}
             <View style={styles.modalButtons}>
               <TouchableOpacity
                 style={styles.keepLearningButton}
@@ -315,10 +410,26 @@ const Check1_4_MFASetupScreen = ({ navigation, route }) => {
         <View style={styles.content}>
           {/* Title and Description */}
           <View style={styles.titleSection}>
-            <Text style={styles.title}>Add Extra Protection to Your Accounts</Text>
+            <Text style={styles.title}>Set Up Multi-Factor Authentication</Text>
             <Text style={styles.description}>
-              Add an extra layer of protection to your accounts with multi-factor authentication.
+              Add an extra layer of security to your accounts with both authenticator apps and biometric verification. This makes your accounts nearly impossible to hack.
             </Text>
+            
+            {/* Progress Indicator */}
+            <View style={styles.progressSection}>
+              <View style={styles.progressHeader}>
+                <Text style={styles.progressTitle}>Setup Progress</Text>
+                <Text style={styles.progressPercentage}>{Math.round(getOverallProgress())}%</Text>
+              </View>
+              <View style={styles.progressBar}>
+                <View 
+                  style={[
+                    styles.progressFill, 
+                    { width: `${getOverallProgress()}%` }
+                  ]} 
+                />
+              </View>
+            </View>
           </View>
 
           {/* Learn More Section */}
@@ -327,7 +438,7 @@ const Check1_4_MFASetupScreen = ({ navigation, route }) => {
             onPress={() => setShowLearnMore(!showLearnMore)}
             activeOpacity={0.8}
           >
-            <Text style={styles.learnMoreText}>Why is MFA so important?</Text>
+            <Text style={styles.learnMoreText}>Why use multi-factor authentication?</Text>
             <Ionicons
               name={showLearnMore ? 'chevron-up' : 'chevron-down'}
               size={Responsive.iconSizes.medium}
@@ -339,60 +450,92 @@ const Check1_4_MFASetupScreen = ({ navigation, route }) => {
             <View style={styles.learnMoreContent}>
               <Text style={styles.learnMoreTitle}>Multi-Factor Authentication Benefits</Text>
               <Text style={styles.learnMoreBody}>
-                • Even if someone gets your password, they can't access your account{'\n'}
-                • Protects against 99.9% of automated attacks{'\n'}
-                • Required by most banks and financial institutions{'\n'}
-                • Free and easy to set up on most accounts{'\n'}
-                • Backup codes provide access if you lose your phone
+                • Blocks 99.9% of automated attacks{'\n'}
+                • Protects even if passwords are compromised{'\n'}
+                • Works with banking, email, and social media{'\n'}
+                • Quick access with biometric verification{'\n'}
+                • Peace of mind knowing accounts are secure{'\n'}
+                • Required by many security frameworks
               </Text>
             </View>
           )}
 
-          {/* Checklist Section */}
-          <View style={styles.checklistSection}>
-            <Text style={styles.checklistTitle}>MFA Setup Checklist</Text>
-            <Text style={styles.checklistSubtitle}>
-              Enable multi-factor authentication on your most important accounts
+          {/* Device-Specific Sections */}
+          <View style={styles.devicesSection}>
+            <Text style={styles.devicesSectionTitle}>MFA Setup by Device</Text>
+            <Text style={styles.devicesSectionSubtitle}>
+              Set up both authenticator apps and biometric authentication on each device for complete protection
             </Text>
-            
-            {checklistItems.map(renderChecklistItem)}
+
+            {userDevices.length > 0 ? (
+              userDevices.map((device) => (
+                <CollapsibleDeviceSection
+                  key={device.id}
+                  device={device}
+                  actions={deviceActions[device.id] || []}
+                  defaultExpanded={device.autoDetected || userDevices.length === 1}
+                  onActionComplete={handleActionComplete}
+                  style={styles.deviceSection}
+                />
+              ))
+            ) : (
+              <View style={styles.noDevicesContainer}>
+                <Ionicons 
+                  name="shield-checkmark" 
+                  size={Responsive.iconSizes.xxlarge} 
+                  color={Colors.textSecondary} 
+                />
+                <Text style={styles.noDevicesTitle}>No Devices Found</Text>
+                <Text style={styles.noDevicesText}>
+                  Add your devices in the Profile tab to get personalized MFA setup recommendations.
+                </Text>
+                <TouchableOpacity
+                  style={styles.addDevicesButton}
+                  onPress={() => navigation.navigate('Profile')}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.addDevicesButtonText}>Add Devices</Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
 
-          {/* Tips Section */}
+          {/* Security Tips */}
           <View style={styles.tipsSection}>
-            <Text style={styles.tipsTitle}>💡 Security Tips</Text>
+            <Text style={styles.tipsTitle}>🔐 MFA Best Practices</Text>
             <View style={styles.tipItem}>
-              <Ionicons name="shield-checkmark" size={Responsive.iconSizes.medium} color={Colors.accent} />
+              <Ionicons name="apps" size={Responsive.iconSizes.medium} color={Colors.accent} />
               <Text style={styles.tipText}>Use authenticator apps instead of SMS when possible</Text>
             </View>
             <View style={styles.tipItem}>
-              <Ionicons name="key" size={Responsive.iconSizes.medium} color={Colors.accent} />
-              <Text style={styles.tipText}>Store backup codes in your password manager</Text>
+              <Ionicons name="finger-print" size={Responsive.iconSizes.medium} color={Colors.accent} />
+              <Text style={styles.tipText}>Enable biometric unlock for quick daily access</Text>
             </View>
             <View style={styles.tipItem}>
-              <Ionicons name="notifications" size={Responsive.iconSizes.medium} color={Colors.accent} />
-              <Text style={styles.tipText}>Enable security alerts for suspicious activity</Text>
+              <Ionicons name="shield-checkmark" size={Responsive.iconSizes.medium} color={Colors.accent} />
+              <Text style={styles.tipText}>Enable MFA on all important accounts (banking, email, social)</Text>
+            </View>
+            <View style={styles.tipItem}>
+              <Ionicons name="copy" size={Responsive.iconSizes.medium} color={Colors.accent} />
+              <Text style={styles.tipText}>Save backup codes in a secure location</Text>
             </View>
           </View>
 
           {/* Completion Status */}
           {isCompleted && (
             <View style={styles.completionCard}>
-              <Ionicons name="checkmark-circle" size={Responsive.iconSizes.xxlarge} color={Colors.accent} />
-              <Text style={styles.completionTitle}>Check Complete!</Text>
+              <Ionicons name="shield-checkmark" size={Responsive.iconSizes.xxlarge} color={Colors.success} />
+              <Text style={styles.completionTitle}>Multi-Factor Authentication Enabled!</Text>
               <Text style={styles.completionText}>
-                You've successfully enabled MFA on your important accounts. This adds a powerful extra layer of protection!
+                Fantastic! You've set up MFA across your devices. Your accounts now have enterprise-level security protection against cyber threats.
               </Text>
               
               <TouchableOpacity
                 style={styles.continueButton}
-                onPress={() => {
-                  // Progress is already saved, just navigate
-                  navigation.navigate('Check1_5_BreachCheckScreen');
-                }}
+                onPress={() => navigation.navigate('Check1_3_1_CloudBackupScreen')}
                 activeOpacity={0.8}
               >
-                <Text style={styles.continueButtonText}>Continue to Next Check</Text>
+                <Text style={styles.continueButtonText}>Continue to Cloud Backup Setup</Text>
                 <Ionicons name="arrow-forward" size={Responsive.iconSizes.medium} color={Colors.textPrimary} />
               </TouchableOpacity>
             </View>
@@ -453,6 +596,38 @@ const styles = StyleSheet.create({
     fontSize: Typography.sizes.md,
     color: Colors.textSecondary,
     lineHeight: Typography.sizes.md * 1.5,
+    marginBottom: Responsive.spacing.lg,
+  },
+  progressSection: {
+    backgroundColor: Colors.surface,
+    borderRadius: Responsive.borderRadius.large,
+    padding: Responsive.padding.card,
+  },
+  progressHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: Responsive.spacing.sm,
+  },
+  progressTitle: {
+    fontSize: Typography.sizes.md,
+    fontWeight: Typography.weights.semibold,
+    color: Colors.textPrimary,
+  },
+  progressPercentage: {
+    fontSize: Typography.sizes.md,
+    fontWeight: Typography.weights.bold,
+    color: Colors.accent,
+  },
+  progressBar: {
+    height: 6,
+    backgroundColor: Colors.overlayLight,
+    borderRadius: 3,
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: Colors.accent,
+    borderRadius: 3,
   },
   learnMoreButton: {
     flexDirection: 'row',
@@ -483,80 +658,55 @@ const styles = StyleSheet.create({
     color: Colors.textSecondary,
     lineHeight: Typography.sizes.sm * 1.4,
   },
-  checklistSection: {
+  devicesSection: {
     marginBottom: Responsive.spacing.lg,
   },
-  checklistTitle: {
+  devicesSectionTitle: {
     fontSize: Typography.sizes.xl,
     fontWeight: Typography.weights.bold,
     color: Colors.textPrimary,
     marginBottom: Responsive.spacing.sm,
   },
-  checklistSubtitle: {
+  devicesSectionSubtitle: {
     fontSize: Typography.sizes.sm,
     color: Colors.textSecondary,
+    marginBottom: Responsive.spacing.lg,
+    lineHeight: Typography.sizes.sm * 1.4,
+  },
+  deviceSection: {
     marginBottom: Responsive.spacing.md,
   },
-  checklistItem: {
+  noDevicesContainer: {
     backgroundColor: Colors.surface,
     borderRadius: Responsive.borderRadius.large,
-    padding: Responsive.padding.card,
-    marginBottom: Responsive.spacing.sm,
-    borderWidth: 1,
-    borderColor: Colors.border,
-  },
-  checklistItemCompleted: {
-    borderColor: Colors.accent,
-    backgroundColor: Colors.accentSoft,
-  },
-  checklistRow: {
-    flexDirection: 'row',
+    padding: Responsive.padding.modal,
     alignItems: 'center',
   },
-  checkboxContainer: {
-    marginRight: Responsive.spacing.sm,
-    padding: Responsive.spacing.xs, // Increase touch target
-  },
-  checkbox: {
-    width: Responsive.iconSizes.large,
-    height: Responsive.iconSizes.large,
-    borderRadius: Responsive.iconSizes.large / 2,
-    borderWidth: 2,
-    borderColor: Colors.accent,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  checkboxCompleted: {
-    backgroundColor: Colors.accent,
-  },
-  checklistText: {
-    fontSize: Typography.sizes.md,
+  noDevicesTitle: {
+    fontSize: Typography.sizes.lg,
+    fontWeight: Typography.weights.semibold,
     color: Colors.textPrimary,
-    flex: 1,
-    lineHeight: Typography.sizes.md * 1.4,
+    marginTop: Responsive.spacing.md,
+    marginBottom: Responsive.spacing.sm,
   },
-  checklistTextCompleted: {
-    textDecorationLine: 'line-through',
+  noDevicesText: {
+    fontSize: Typography.sizes.md,
     color: Colors.textSecondary,
+    textAlign: 'center',
+    lineHeight: Typography.sizes.md * 1.4,
+    marginBottom: Responsive.spacing.lg,
   },
-  helpButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: Colors.surface,
+  addDevicesButton: {
+    backgroundColor: Colors.accent,
     borderRadius: Responsive.borderRadius.medium,
-    paddingVertical: Responsive.spacing.sm,
-    paddingHorizontal: Responsive.spacing.sm,
-    marginTop: Responsive.spacing.sm,
-    borderWidth: 1,
-    borderColor: Colors.accent,
-    minHeight: Responsive.buttonHeight.medium, // Ensure minimum touch target size
+    paddingVertical: Responsive.padding.button,
+    paddingHorizontal: Responsive.spacing.lg,
+    minHeight: Responsive.buttonHeight.medium,
   },
-  helpButtonText: {
-    fontSize: Typography.sizes.sm,
-    fontWeight: Typography.weights.medium,
-    color: Colors.accent,
-    marginLeft: Responsive.spacing.xs,
+  addDevicesButtonText: {
+    fontSize: Typography.sizes.md,
+    fontWeight: Typography.weights.semibold,
+    color: Colors.textPrimary,
   },
   tipsSection: {
     backgroundColor: Colors.surface,
@@ -568,7 +718,7 @@ const styles = StyleSheet.create({
     fontSize: Typography.sizes.lg,
     fontWeight: Typography.weights.semibold,
     color: Colors.textPrimary,
-    marginBottom: Responsive.spacing.sm,
+    marginBottom: Responsive.spacing.md,
   },
   tipItem: {
     flexDirection: 'row',
@@ -583,12 +733,12 @@ const styles = StyleSheet.create({
     lineHeight: Typography.sizes.sm * 1.4,
   },
   completionCard: {
-    backgroundColor: Colors.accentSoft,
+    backgroundColor: Colors.successSoft,
     borderRadius: Responsive.borderRadius.xlarge,
     padding: Responsive.padding.modal,
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: Colors.accent,
+    borderColor: Colors.success,
   },
   completionTitle: {
     fontSize: Typography.sizes.xl,
@@ -608,7 +758,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: Colors.accent,
+    backgroundColor: Colors.success,
     paddingVertical: Responsive.padding.button,
     paddingHorizontal: Responsive.spacing.lg,
     borderRadius: Responsive.borderRadius.medium,
@@ -620,10 +770,10 @@ const styles = StyleSheet.create({
     fontWeight: Typography.weights.semibold,
     color: Colors.textPrimary,
   },
-  // Modal Styles
+  // Modal styles
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    backgroundColor: Colors.overlayDark,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -634,7 +784,7 @@ const styles = StyleSheet.create({
     marginHorizontal: Responsive.padding.screen,
     alignItems: 'center',
     position: 'relative',
-    minWidth: Responsive.spacing.xxl * 7,
+    minWidth: Responsive.modal.width,
   },
   modalCloseButton: {
     position: 'absolute',
