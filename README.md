@@ -137,12 +137,6 @@ If you're interested in taking on a larger role (maintainer, taking the project 
 
 ---
 
-## Website
-
-[cyberpupsecurity.com](https://cyberpupsecurity.com)
-
----
-
 ## License
 
 [MIT](LICENSE)
